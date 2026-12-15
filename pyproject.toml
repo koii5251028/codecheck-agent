@@ -1,0 +1,20 @@
+[project]
+name = "codecheck-agent"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "koii5251028", email = "shiwenxin525@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.168.1",
+    "uvicorn>=0.57.0",
+]
+
+[project.scripts]
+codecheck-agent = "codecheck_agent:main"
+
+[build-system]
+requires = ["uv_build>=0.13.15,<0.14.0"]
+build-backend = "uv_build"

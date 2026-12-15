@@ -1,0 +1,21 @@
+services:
+  postgres:                              # 第一道菜：数据库
+    image: pgvector/pgvector:pg17        # 带 pgvector 插件的 PostgreSQL 17
+    container_name: codecheck-postgres
+    environment:                         # 数据库的用户名、密码、库名
+      POSTGRES_USER: codecheck
+      POSTGRES_PASSWORD: codecheck       # 只在本地开发用，正式上线绝不能这样写
+      POSTGRES_DB: codecheck
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data  # 数据存到外面的 pgdata 卷里
+
+  redis:                                 # 第二道菜：Redis
+    image: redis:7
+    container_name: codecheck-redis
+    ports:
+      - "6379:6379"
+
+volumes:
+  pgdata:

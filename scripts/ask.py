@@ -11,3 +11,4 @@ for i, s in enumerate(result["steps"], 1):
     print(f"\n[第 {i} 步] 调用 {s['tool']}，参数 {s['args']}")
     print("  结果:", s["result"][:120], "...")
 print("\n回答:\n" + result["answer"])
+print("\n护栏:", result.get("guardrail"))

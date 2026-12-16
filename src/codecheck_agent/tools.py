@@ -3,6 +3,7 @@ import json
 
 from codecheck_agent.db import get_conn
 from codecheck_agent.search import KeywordIndex, hybrid_search
+import math
 
 _index: KeywordIndex | None = None
 
@@ -38,6 +39,79 @@ def get_clause(clause_id: str) -> dict:
     found = _fetch([clause_id])
     return found[0] if found else {"error": f"未找到条文 {clause_id}"}
 
+def ceil2(x: float) -> float:
+    """向上保留两位小数。先 round 一下，消除浮点误差（例如 7.800000000000001）。"""
+    return math.ceil(round(x * 100, 6)) / 100
+
+
+# 表 5.5.21-1：每 100 人的最小疏散净宽度（m），按楼层位置和耐火等级
+EGRESS_WIDTH_PER_100 = {
+    "地上1-2层": {"一、二级": 0.65, "三级": 0.75, "四级": 1.00},
+    "地上3层": {"一、二级": 0.75, "三级": 1.00},
+    "地上4层及以上": {"一、二级": 1.00, "三级": 1.25},
+    "地下(与地面高差≤10m)": {"一、二级": 0.75},
+    "地下(与地面高差>10m)": {"一、二级": 1.00},
+}
+
+
+def calc_egress_width(
+    floor_position: str,
+    fire_rating: str = "一、二级",
+    people: int | None = None,
+    area: float | None = None,
+    density: float | None = None,
+) -> dict:
+    """按 5.5.21 计算某层疏散楼梯、走道、门所需的总净宽度。"""
+    row = EGRESS_WIDTH_PER_100.get(floor_position)
+    if row is None:
+        return {"error": f"floor_position 只能是：{list(EGRESS_WIDTH_PER_100)}"}
+    per100 = row.get(fire_rating)
+    if per100 is None:
+        return {"error": f"{floor_position} 在表 5.5.21-1 中没有「{fire_rating}」耐火等级的取值"}
+    if people is None:
+        if area is None or density is None:
+            return {"error": "需要提供 people，或者同时提供 area 和 density"}
+        people = math.ceil(round(area * density, 6))  # 人数向上取整，偏安全
+    total = ceil2(people / 100 * per100)
+    return {
+        "clause_id": "5.5.21",
+        "疏散人数": people,
+        "每100人最小净宽度_m": per100,
+        "所需总净宽度_m": total,
+        "计算过程": f"{people} 人 ÷ 100 × {per100} m = {total} m",
+        "提示": "单部疏散楼梯的净宽还不应小于 1.10m，高层公共建筑不应小于 1.20m（见 5.5.18）",
+    }
+
+
+# 表 5.3.1：民用建筑防火分区的最大允许建筑面积（m²）
+COMPARTMENT_MAX_AREA = {
+    ("高层", "一、二级"): 1500,
+    ("单多层", "一、二级"): 2500,
+    ("单多层", "三级"): 1200,
+    ("单多层", "四级"): 600,
+    ("地下或半地下", "一级"): 500,
+}
+
+
+def check_compartment_area(
+    building_type: str, fire_rating: str, has_sprinkler: bool, area: float | None = None
+) -> dict:
+    """按表 5.3.1 查防火分区的最大允许建筑面积，并判断拟设面积是否满足。"""
+    base = COMPARTMENT_MAX_AREA.get((building_type, fire_rating))
+    if base is None:
+        return {"error": f"不支持的组合，可选：{[f'{b}+{r}' for b, r in COMPARTMENT_MAX_AREA]}"}
+    limit = base * 2 if has_sprinkler else base  # 设置自动灭火系统时，可增加 1.0 倍
+    result = {
+        "clause_id": "5.3.1",
+        "基本限值_m2": base,
+        "设置自动灭火系统": has_sprinkler,
+        "最大允许建筑面积_m2": limit,
+        "提示": "商店营业厅、展览厅等另有放宽规定（见 5.3.4）；局部设置自动灭火系统时，只能按局部面积增加",
+    }
+    if area is not None:
+        result["拟设面积_m2"] = area
+        result["是否满足"] = area <= limit
+    return result
 
 # 给模型看的「说明书」。模型就是靠 description 来判断什么时候该用哪个工具，所以要写清楚
 TOOL_SCHEMAS = [
@@ -67,9 +141,49 @@ TOOL_SCHEMAS = [
             },
         },
     },
+        {
+        "type": "function",
+        "function": {
+            "name": "calc_egress_width",
+            "description": "按 5.5.21 计算公共建筑（剧场、电影院、礼堂、体育馆除外）某一层疏散楼梯、走道、门所需的总净宽度。可以直接给疏散人数，也可以给建筑面积和人员密度（人/㎡；商店的人员密度见表 5.5.21-2，需要先检索）。凡是涉及宽度的计算，都必须用这个工具，不要自己心算。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "floor_position": {"type": "string", "enum": list(EGRESS_WIDTH_PER_100), "description": "楼层位置"},
+                    "fire_rating": {"type": "string", "enum": ["一、二级", "三级", "四级"], "description": "耐火等级，默认一、二级"},
+                    "people": {"type": "integer", "description": "疏散人数；如果不知道，就给 area 和 density"},
+                    "area": {"type": "number", "description": "该层的建筑面积（㎡）"},
+                    "density": {"type": "number", "description": "人员密度（人/㎡）"},
+                },
+                "required": ["floor_position"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "check_compartment_area",
+            "description": "按表 5.3.1 查询民用建筑防火分区的最大允许建筑面积，并可以判断拟设面积是否满足。设置自动灭火系统时，限值增加 1.0 倍。注意：商店营业厅、展览厅等特殊场所另见 5.3.4，需要另行检索。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "building_type": {"type": "string", "enum": ["高层", "单多层", "地下或半地下"]},
+                    "fire_rating": {"type": "string", "enum": ["一、二级", "三级", "四级", "一级"]},
+                    "has_sprinkler": {"type": "boolean", "description": "是否全部设置了自动灭火系统"},
+                    "area": {"type": "number", "description": "拟设的防火分区面积（㎡），可选"},
+                },
+                "required": ["building_type", "fire_rating", "has_sprinkler"],
+            },
+        },
+    },
 ]
 
-TOOL_FUNCS = {"search_clauses": search_clauses, "get_clause": get_clause}
+TOOL_FUNCS = {
+    "search_clauses": search_clauses,
+    "get_clause": get_clause,
+    "calc_egress_width": calc_egress_width,
+    "check_compartment_area": check_compartment_area,
+}
 
 
 def run_tool(name: str, arguments: str) -> str:

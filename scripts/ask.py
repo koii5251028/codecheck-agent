@@ -12,3 +12,4 @@ for i, s in enumerate(result["steps"], 1):
     print("  结果:", s["result"][:120], "...")
 print("\n回答:\n" + result["answer"])
 print("\n护栏:", result.get("guardrail"))
+print(f"\n统计: 调用大模型 {result['llm_calls']} 次 | 输入 {result['prompt_tokens']} tokens（命中缓存 {result['cache_hit_tokens']}）| 输出 {result['completion_tokens']} tokens | 耗时 {result['latency_ms']} ms | trace_id={result['trace_id']}")

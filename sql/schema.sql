@@ -8,3 +8,17 @@ CREATE TABLE IF NOT EXISTS clauses (
     embedding  vector(512),      
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()  -- 写入时间，不填就自动用当前时间
 );
+
+CREATE TABLE IF NOT EXISTS traces (
+    id                BIGSERIAL PRIMARY KEY,   -- 自增编号：每插入一行，自动 +1
+    question          TEXT NOT NULL,
+    answer            TEXT,
+    guardrail         TEXT,                    -- 护栏的结果：通过 / 拒答
+    steps             JSONB NOT NULL,          -- 每一步的完整记录，用 JSON 存
+    llm_calls         INT NOT NULL,            -- 调用了几次大模型
+    prompt_tokens     INT NOT NULL,
+    completion_tokens INT NOT NULL,
+    cache_hit_tokens  INT NOT NULL,            -- 命中缓存的输入 token，这部分更便宜
+    latency_ms        INT NOT NULL,            -- 总耗时（毫秒）
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);

@@ -68,7 +68,7 @@ def parse_clauses(pdf_path: str) -> list[Clause]:
         for line in doc[pno - 1].get_text().splitlines():
             if FOOTER_RE.match(line):
                 continue
-            
+
             # 第 12 章之后遇到附录标题，正文就结束了                                      ← 新加的
             if current is not None and current.chapter == 12 and APPENDIX_RE.match(line):  # ← 新加的
                 return clauses                                                             # ← 新加的
@@ -89,3 +89,17 @@ def parse_clauses(pdf_path: str) -> list[Clause]:
                 current.lines.append(line.strip())
 
     return clauses
+
+UPSERT_SQL = """
+INSERT INTO clauses (clause_id, chapter, page, text)
+VALUES (%s, %s, %s, %s)
+ON CONFLICT (clause_id) DO UPDATE
+SET chapter = EXCLUDED.chapter, page = EXCLUDED.page, text = EXCLUDED.text
+"""
+
+
+def save_clauses(conn, clauses: list[Clause]) -> None:
+    """把条文写进数据库。编号已经存在的就更新，不存在的就插入。"""
+    with conn.cursor() as cur:
+        cur.executemany(UPSERT_SQL, [(c.clause_id, c.chapter, c.page, c.text) for c in clauses])
+    conn.commit()  # 提交：真正写进数据库

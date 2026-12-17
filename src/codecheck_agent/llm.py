@@ -4,11 +4,21 @@ import os
 from dotenv import load_dotenv
 from openai import OpenAI
 
-load_dotenv()  # 读取项目根目录下的 .env 文件，把里面的内容放进环境变量
+load_dotenv()
 
 LLM_MODEL = os.getenv("LLM_MODEL", "deepseek-flash")
 
+_client: OpenAI | None = None
+
 
 def get_client() -> OpenAI:
-    # 用 os.environ[...] 而不是 os.getenv：没有配置 Key 时，程序会直接报错，不会悄悄出问题
-    return OpenAI(api_key=os.environ["DEEPSEEK_API_KEY"], base_url="https://api.deepseek.com")
+    """全局只创建一个客户端，反复使用。"""
+    global _client
+    if _client is None:
+        _client = OpenAI(
+            api_key=os.environ["DEEPSEEK_API_KEY"],
+            base_url="https://api.deepseek.com",
+            timeout=60,      # 超时：60 秒没有回应就放弃，不会一直傻等
+            max_retries=2,   # 重试：网络出错、被限流（429）、服务器出错（5xx）时，自动重试最多 2 次
+        )
+    return _client

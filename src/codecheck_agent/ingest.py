@@ -5,8 +5,8 @@
 """
 import re
 from dataclasses import dataclass, field
-
 import pymupdf
+from codecheck_agent.ocr_fix import clean_text
 
 BODY_START, BODY_END = 21, 182  # 正文所在的 PDF 页码范围（包含首尾两页）
 PAGE_OFFSET = 20                # 印刷页码 = PDF 页码 - 20
@@ -27,7 +27,8 @@ class Clause:
 
     @property
     def text(self) -> str:
-        return "".join(self.lines)
+        """把所有行拼成一整段，并清洗 OCR 错字。"""
+        return clean_text("".join(self.lines))
 
 
 def normalize_number(ch: str, sec: str, cl: str) -> str:

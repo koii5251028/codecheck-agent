@@ -11,7 +11,7 @@ with open(path, encoding="utf-8") as f:
 
 for r in rows:
     if r["id"] == qid:
-        q = questions[qid]
+        q = questions[qi  d]
         print("【问题】", q["question"])
         print("\n【标准答案】", q["standard_answer"])
         print("\n【Agent 的回答】", r.get("answer", ""))

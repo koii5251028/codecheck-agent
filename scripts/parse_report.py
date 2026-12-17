@@ -11,7 +11,9 @@ print("每章条数:", sorted(Counter(c.chapter for c in clauses).items()))
 gaps = []
 for a, b in zip(clauses, clauses[1:]):
     ka, kb = key(a.clause_id), key(b.clause_id)
-    if ka[:2] == kb[:2] and kb[2] != ka[2] + 1:
+    next_number = kb[2] == ka[2] + 1 and kb[3] == 0       # 5.4.4 -> 5.4.5，或 5.4.4B -> 5.4.5
+    next_letter = kb[2] == ka[2] and kb[3] == ka[3] + 1    # 5.4.4 -> 5.4.4A -> 5.4.4B
+    if ka[:2] == kb[:2] and not (next_number or next_letter):
         gaps.append(f"{a.clause_id} -> {b.clause_id}")
 print(f"疑似漏掉 {len(gaps)} 处:", gaps)
 

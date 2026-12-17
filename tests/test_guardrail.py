@@ -28,3 +28,7 @@ def test_fail_when_fake_clause_hidden_in_long_citation():
 def test_extract_multiple_ids_in_one_bracket():
     # 一个括号里有多个编号：5.5.18 查到过，5.5.21 没查到，应该被抓出来
     assert "5.5.21" in check_citations("……【5.5.18、表5.5.21-1】", STEPS)
+
+def test_letter_suffix_clause_is_not_truncated():
+    # 引用 5.4.4B 时，要被识别成 5.4.4B，而不是被截成 5.4.4
+    assert "5.4.4B" in check_citations("……【5.4.4B】", STEPS)

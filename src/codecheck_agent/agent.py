@@ -35,10 +35,10 @@ def retrieved_ids(steps: list[dict]) -> set[str]:
 
 def check_citations(answer: str, steps: list[dict]) -> str | None:
     """检查回答里的引用。有问题就返回问题描述，没问题就返回 None。"""
-    if "规范中未找到依据" in answer:
-        return None  # 明确拒答，是允许的
     cited = {cid for inside in BRACKET_RE.findall(answer) for cid in CLAUSE_ID_RE.findall(inside)}
     if not cited:
+        if "规范中未找到依据" in answer:
+            return None  # 没有任何引用、并且明确拒答，才放行
         return "回答没有标注任何条文出处。"
     bad = sorted(cited - retrieved_ids(steps))
     if bad:

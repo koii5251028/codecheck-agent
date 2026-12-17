@@ -32,3 +32,7 @@ def test_extract_multiple_ids_in_one_bracket():
 def test_letter_suffix_clause_is_not_truncated():
     # 引用 5.4.4B 时，要被识别成 5.4.4B，而不是被截成 5.4.4
     assert "5.4.4B" in check_citations("……【5.4.4B】", STEPS)
+
+def test_refusal_phrase_does_not_bypass_check():
+    # 回答里写了「未找到依据」，但又引用了一条没检索到的条文，必须被抓出来
+    assert "9.9.9" in check_citations("规范中未找到依据。但【9.9.9】规定……", STEPS)

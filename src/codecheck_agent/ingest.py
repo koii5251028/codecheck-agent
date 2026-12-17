@@ -1,7 +1,7 @@
 """把规范 PDF 解析成一条条条文。
 
 流程：逐页取文字 → 去掉页脚 → 找到条文编号所在的行 → 两个编号之间的行属于这一条
-     → 新的章或节开始时，把混进上一条末尾的标题剪掉。
+     → 新的章或节开始时，把混进上一条末尾的标题剪掉 → 遇到附录就停止。
 """
 import re
 from dataclasses import dataclass, field
@@ -12,8 +12,11 @@ BODY_START, BODY_END = 21, 182  # 正文所在的 PDF 页码范围（包含首�
 PAGE_OFFSET = 20                # 印刷页码 = PDF 页码 - 20
 
 FOOTER_RE = re.compile(r"^\s*•\s*\d+\s*•\s*$")
-CLAUSE_RE = re.compile(r"^\s*(\d ?\d?)\s*\.\s*([0-9Oo]{1,2})\s*\.\s*(\d{1,2})(?=\s|$)(.*)$")
-APPENDIX_RE = re.compile(r"^\s*附\s*录\s*[A-Z]")  # 附录标题，例如 "附录A"、"附 录 A"
+# 条号后面允许跟一个大写字母，例如 2018 年修订新增的 5.4.4A、5.4.4B
+CLAUSE_RE = re.compile(r"^\s*(\d ?\d?)\s*\.\s*([0-9Oo]{1,2})\s*\.\s*(\d{1,2}[A-Z]?)(?=\s|$)(.*)$")
+APPENDIX_RE = re.compile(r"^\s*附\s*录\s*[A-Z]")  # 附录标题，例如 "附录A"
+NUM_LETTER_RE = re.compile(r"(\d+)([A-Z]?)")    # 把 "4B" 拆成 "4" 和 "B"
+
 
 @dataclass
 class Clause:
@@ -24,38 +27,43 @@ class Clause:
 
     @property
     def text(self) -> str:
-        """用 c.text 取值时，自动把所有行拼成一整段。"""
         return "".join(self.lines)
 
 
 def normalize_number(ch: str, sec: str, cl: str) -> str:
+    """把 OCR 识别出的编号还原成标准写法，例如 ('5', 'O', '4B') -> '5.0.4B'。"""
     ch = ch.replace(" ", "")
     sec = sec.replace("O", "0").replace("o", "0")
-    return f"{int(ch)}.{int(sec)}.{int(cl)}"
+    num, letter = NUM_LETTER_RE.match(cl).groups()
+    return f"{int(ch)}.{int(sec)}.{int(num)}{letter}"
 
 
-def key(clause_id: str) -> tuple[int, ...]:
-    return tuple(int(x) for x in clause_id.split("."))
+def key(clause_id: str) -> tuple[int, int, int, int]:
+    """把编号变成可以比较大小的元组。没有字母记为 0，A 记为 1，B 记为 2……
+    所以 5.4.4 -> (5,4,4,0) < 5.4.4A -> (5,4,4,1) < 5.4.4B -> (5,4,4,2) < 5.4.5 -> (5,4,5,0)。"""
+    ch, sec, rest = clause_id.split(".")
+    num, letter = NUM_LETTER_RE.match(rest).groups()
+    return (int(ch), int(sec), int(num), ord(letter) - ord("A") + 1 if letter else 0)
 
 
 def squash(line: str) -> str:
-    """去掉空格、把 O/o 换成 0，方便判断一行是不是标题编号，例如 '2. 1' -> '2.1'。"""
+    """去掉空格、把 O/o 换成 0，方便判断一行是不是标题编号。"""
     return line.replace(" ", "").replace("O", "0").replace("o", "0")
 
 
 def strip_trailing_headings(prev: Clause, new_id: str) -> None:
     """新的一章或一节开始时，把混进上一条末尾的标题行剪掉。"""
-    prev_ch, prev_sec, _ = key(prev.clause_id)
-    ch, sec, _ = key(new_id)
+    prev_ch, prev_sec = key(prev.clause_id)[:2]
+    ch, sec = key(new_id)[:2]
     chapter_changed = ch != prev_ch
 
-    start = max(0, len(prev.lines) - 6)  # 标题只会出现在最后几行
+    start = max(0, len(prev.lines) - 6)
     for i in range(start, len(prev.lines)):
         s = squash(prev.lines[i])
-        is_chapter = chapter_changed and re.match(rf"^{ch}(?![\d.])", s)  # 例如 "2" 或 "2术语、符号"
-        is_section = re.match(rf"^{ch}\.{sec}(?![\d.])", s)               # 例如 "2.1" 或 "2.1术语"
+        is_chapter = chapter_changed and re.match(rf"^{ch}(?![\d.])", s)
+        is_section = re.match(rf"^{ch}\.{sec}(?![\d.])", s)
         if is_chapter or is_section:
-            del prev.lines[i:]  # 从这一行开始，后面的全部剪掉
+            del prev.lines[i:]
             return
 
 
@@ -69,32 +77,36 @@ def parse_clauses(pdf_path: str) -> list[Clause]:
             if FOOTER_RE.match(line):
                 continue
 
-            # 第 12 章之后遇到附录标题，正文就结束了                                      ← 新加的
-            if current is not None and current.chapter == 12 and APPENDIX_RE.match(line):  # ← 新加的
-                return clauses                                                             # ← 新加的
-
+            if current is not None and current.chapter == 12 and APPENDIX_RE.match(line):
+                return clauses
 
             m = CLAUSE_RE.match(line)
             if m and not m.group(4).lstrip().startswith("条"):
                 cid = normalize_number(m.group(1), m.group(2), m.group(3))
                 if current is None or key(cid) > key(current.clause_id):
                     if current is not None and key(cid)[:2] != key(current.clause_id)[:2]:
-                        strip_trailing_headings(current, cid)  # 章或节变了，先修剪上一条
+                        strip_trailing_headings(current, cid)
                     rest = m.group(4).strip()
                     current = Clause(cid, key(cid)[0], pno - PAGE_OFFSET, [rest] if rest else [])
                     clauses.append(current)
                     continue
 
-            if current is not None and line.strip():  # 跳过空行
+            if current is not None and line.strip():
                 current.lines.append(line.strip())
 
     return clauses
 
+
+# 正文变了，旧向量就作废（设为 NULL），这样向量脚本会重新为它生成
 UPSERT_SQL = """
 INSERT INTO clauses (clause_id, chapter, page, text)
 VALUES (%s, %s, %s, %s)
 ON CONFLICT (clause_id) DO UPDATE
-SET chapter = EXCLUDED.chapter, page = EXCLUDED.page, text = EXCLUDED.text
+SET chapter = EXCLUDED.chapter,
+    page = EXCLUDED.page,
+    text = EXCLUDED.text,
+    embedding = CASE WHEN clauses.text IS DISTINCT FROM EXCLUDED.text
+                     THEN NULL ELSE clauses.embedding END
 """
 
 
@@ -102,4 +114,4 @@ def save_clauses(conn, clauses: list[Clause]) -> None:
     """把条文写进数据库。编号已经存在的就更新，不存在的就插入。"""
     with conn.cursor() as cur:
         cur.executemany(UPSERT_SQL, [(c.clause_id, c.chapter, c.page, c.text) for c in clauses])
-    conn.commit()  # 提交：真正写进数据库
+    conn.commit()

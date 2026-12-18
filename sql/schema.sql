@@ -22,3 +22,15 @@ CREATE TABLE IF NOT EXISTS traces (
     latency_ms        INT NOT NULL,            -- 总耗时（毫秒）
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id          BIGSERIAL PRIMARY KEY,
+    kind        TEXT NOT NULL,                    -- 任务类型，目前只有 'ingest'
+    payload     JSONB NOT NULL,                   -- 任务参数，例如 {"pdf_path": "..."}
+    status      TEXT NOT NULL DEFAULT 'pending',  -- pending / running / succeeded / failed
+    attempts    INT  NOT NULL DEFAULT 0,          -- 已经尝试了几次
+    result      JSONB,                            -- 成功时的结果，例如写入了多少条
+    error       TEXT,                             -- 最近一次失败的原因
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);

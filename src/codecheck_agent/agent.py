@@ -49,7 +49,8 @@ def check_citations(answer: str, steps: list[dict]) -> str | None:
 def run_agent(question: str) -> dict:
     """对外的入口：运行 Agent，统计用量和耗时，并保存调用记录。"""
     start = time.perf_counter()
-    stats = {"llm_calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "cache_hit_tokens": 0}
+    stats = {"llm_calls": 0, "prompt_tokens": 0, "completion_tokens": 0,
+            "cache_hit_tokens": 0, "reasoning_tokens": 0}
     result = _loop(question, stats)
     result.update(stats)  # 把统计数据合并进结果
     result["latency_ms"] = int((time.perf_counter() - start) * 1000)
@@ -80,7 +81,9 @@ def _loop(question: str, stats: dict) -> dict:
         stats["completion_tokens"] += resp.usage.completion_tokens
         stats["cache_hit_tokens"] += getattr(resp.usage, "prompt_cache_hit_tokens", 0) or 0
         msg = resp.choices[0].message
-
+        details = getattr(resp.usage, "completion_tokens_details", None)
+        stats["reasoning_tokens"] += getattr(details, "reasoning_tokens", 0) or 0  # 思考用掉的 token
+        
         if not msg.tool_calls:  # 模型准备回答了，先过护栏
             problem = check_citations(msg.content or "", steps)
             if problem is None:

@@ -1,7 +1,13 @@
-"""Agent 循环：模型决定调用哪个工具 → 程序执行 → 结果交回给模型 → 直到模型给出回答。"""
+"""Agent 循环：模型决定调用哪个工具 → 程序执行 → 结果交回给模型 → 直到模型给出回答。
+
+对外提供两种用法：
+- run_agent(question)：一次性返回最终结果（评测、命令行使用）
+- stream_agent(question)：生成器，边运行边产出事件（流式接口使用）
+"""
 import json
 import re
 import time
+from collections.abc import Iterator
 
 from codecheck_agent.llm import LLM_MODEL, LLM_THINKING, get_client
 from codecheck_agent.tools import TOOL_SCHEMAS, run_tool
@@ -18,8 +24,9 @@ SYSTEM_PROMPT = """你是建筑防火规范审查助手，依据《建筑设计�
 
 MAX_STEPS = 6  # 最多循环 6 轮，防止模型陷入无限调用
 
-BRACKET_RE = re.compile(r"【([^】]*)】")      # 找出所有【...】里的内容
-CLAUSE_ID_RE = re.compile(r"(?:\d+|[A-Z])\.\d+\.\d+[A-Z]?|用词说明")
+BRACKET_RE = re.compile(r"【([^】]*)】")                              # 找出所有【...】里的内容
+CLAUSE_ID_RE = re.compile(r"(?:\d+|[A-Z])\.\d+\.\d+[A-Z]?|用词说明")  # 正文、带字母、附录编号，以及「用词说明」
+
 
 def retrieved_ids(steps: list[dict]) -> set[str]:
     """从工具的调用结果里，收集这次实际检索到的所有条文编号。"""
@@ -47,19 +54,32 @@ def check_citations(answer: str, steps: list[dict]) -> str | None:
 
 
 def run_agent(question: str) -> dict:
-    """对外的入口：运行 Agent，统计用量和耗时，并保存调用记录。"""
+    """一次性运行 Agent，返回最终结果。内部就是把 stream_agent 产出的事件全部取完。"""
+    for event in stream_agent(question):
+        if event["type"] == "final":
+            return event["result"]
+    raise RuntimeError("Agent 没有产出最终结果")
+
+
+def stream_agent(question: str) -> Iterator[dict]:
+    """运行 Agent。每发生一件事就 yield 一个事件；最后 yield 一个 final 事件，里面是完整结果。"""
     start = time.perf_counter()
     stats = {"llm_calls": 0, "prompt_tokens": 0, "completion_tokens": 0,
-            "cache_hit_tokens": 0, "reasoning_tokens": 0}
-    result = _loop(question, stats)
-    result.update(stats)  # 把统计数据合并进结果
+             "cache_hit_tokens": 0, "reasoning_tokens": 0}
+    result: dict = {}
+    for event in _loop(question, stats):
+        if event["type"] == "done":
+            result = event["result"]  # 内部的「完成」事件不往外传，统计完再一起交出去
+        else:
+            yield event
+    result.update(stats)
     result["latency_ms"] = int((time.perf_counter() - start) * 1000)
     result["trace_id"] = save_trace(question, result)
-    return result
+    yield {"type": "final", "result": result}
 
 
-def _loop(question: str, stats: dict) -> dict:
-    """Agent 循环本身。运行过程中，顺便把用量累加到 stats 里。"""
+def _loop(question: str, stats: dict) -> Iterator[dict]:
+    """Agent 循环本身。运行过程中 yield 进度事件，结束时 yield 一个 done 事件。"""
     client = get_client()
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -69,28 +89,32 @@ def _loop(question: str, stats: dict) -> dict:
     retried = False  # 是否已经让模型重答过一次
 
     for _ in range(MAX_STEPS):
+        yield {"type": "thinking", "llm_call": stats["llm_calls"] + 1}  # 即将调用大模型
         resp = client.chat.completions.create(
             model=LLM_MODEL,
             messages=messages,
             tools=TOOL_SCHEMAS,
             extra_body={"thinking": {"type": "enabled" if LLM_THINKING else "disabled"}},
         )
-        # 累加用量
         stats["llm_calls"] += 1
         stats["prompt_tokens"] += resp.usage.prompt_tokens
         stats["completion_tokens"] += resp.usage.completion_tokens
         stats["cache_hit_tokens"] += getattr(resp.usage, "prompt_cache_hit_tokens", 0) or 0
-        msg = resp.choices[0].message
         details = getattr(resp.usage, "completion_tokens_details", None)
-        stats["reasoning_tokens"] += getattr(details, "reasoning_tokens", 0) or 0  # 思考用掉的 token
-        
+        stats["reasoning_tokens"] += getattr(details, "reasoning_tokens", 0) or 0
+        msg = resp.choices[0].message
+
         if not msg.tool_calls:  # 模型准备回答了，先过护栏
             problem = check_citations(msg.content or "", steps)
             if problem is None:
-                return {"answer": msg.content, "steps": steps, "guardrail": "通过"}
+                yield {"type": "done", "result": {"answer": msg.content, "steps": steps, "guardrail": "通过"}}
+                return
             if retried:
-                return {"answer": f"无法给出可靠回答（{problem}）", "steps": steps, "guardrail": "拒答"}
+                yield {"type": "done", "result": {"answer": f"无法给出可靠回答（{problem}）",
+                                                  "steps": steps, "guardrail": "拒答"}}
+                return
             retried = True
+            yield {"type": "guardrail_retry", "reason": problem}  # 护栏没通过，让模型重答
             messages.append({"role": "assistant", "content": msg.content})
             messages.append({"role": "user", "content": problem + "请先检索确认，或删除这些引用后重新回答。"})
             continue
@@ -100,17 +124,18 @@ def _loop(question: str, stats: dict) -> dict:
             "content": msg.content or "",
             "tool_calls": [tc.model_dump() for tc in msg.tool_calls],
         }
-        # 思考模式下，模型的思考过程在 reasoning_content 里；调用工具的过程中，要把它原样传回去
         reasoning = getattr(msg, "reasoning_content", None)
         if reasoning:
             assistant_msg["reasoning_content"] = reasoning
         messages.append(assistant_msg)
-        
-        for call in msg.tool_calls:
-            t0 = time.perf_counter()
-            result = run_tool(call.function.name, call.function.arguments)
-            ms = int((time.perf_counter() - t0) * 1000)  # 这一步工具花了多少毫秒
-            steps.append({"tool": call.function.name, "args": call.function.arguments, "result": result, "ms": ms})
-            messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
 
-    return {"answer": "超过最大步数，未能得出结论。", "steps": steps, "guardrail": "超步数"}
+        for call in msg.tool_calls:
+            yield {"type": "tool_call", "tool": call.function.name, "args": call.function.arguments}
+            t0 = time.perf_counter()
+            output = run_tool(call.function.name, call.function.arguments)
+            ms = int((time.perf_counter() - t0) * 1000)
+            steps.append({"tool": call.function.name, "args": call.function.arguments, "result": output, "ms": ms})
+            messages.append({"role": "tool", "tool_call_id": call.id, "content": output})
+            yield {"type": "tool_result", "tool": call.function.name, "ms": ms}
+
+    yield {"type": "done", "result": {"answer": "超过最大步数，未能得出结论。", "steps": steps, "guardrail": "超步数"}}

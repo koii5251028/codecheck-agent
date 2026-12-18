@@ -2,12 +2,13 @@
 from fastapi import FastAPI, HTTPException
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
-
-from codecheck_agent.agent import run_agent
+from codecheck_agent.agent import run_agent, stream_agent
 from codecheck_agent.db import get_conn
 from contextlib import asynccontextmanager
 from codecheck_agent.embed import embed_query
 from codecheck_agent.tools import get_clause, get_index
+import json
+from fastapi.responses import StreamingResponse
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -59,6 +60,25 @@ def ask(req: AskRequest) -> AskResponse:
         latency_ms=result["latency_ms"],
         prompt_tokens=result["prompt_tokens"],
         completion_tokens=result["completion_tokens"],
+    )
+
+
+@app.post("/ask/stream")
+def ask_stream(req: AskRequest):
+    """流式提问：实时推送 Agent 的每一步进展；最终答案通过引用护栏后再推送。"""
+
+    def event_source():
+        for event in stream_agent(req.question):
+            if event["type"] == "final":
+                r = event["result"]
+                event = {"type": "final", "answer": r["answer"], "guardrail": r["guardrail"],
+                         "trace_id": r["trace_id"], "latency_ms": r["latency_ms"]}
+            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"  # SSE 格式：data: 内容 + 空行
+
+    return StreamingResponse(
+        event_source(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},  # 禁止缓存和代理缓冲，保证实时推送
     )
 
 

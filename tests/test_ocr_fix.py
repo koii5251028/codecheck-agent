@@ -22,3 +22,16 @@ def test_fix_area_units():
 
 def test_keep_normal_text():
     assert clean_text("RABT标准升温曲线") == "RABT标准升温曲线"
+
+def test_fix_celsius_glued_to_number():
+    # 「250」和「0C」被拆在两行，拼起来变成「2500C」，要还原成 250℃
+    assert clean_text("钢筋的温度超过2500C ，或者") == "钢筋的温度超过250℃ ，或者"
+
+
+def test_fix_jiru_without_touching_designer():
+    assert clean_text("可不计人建筑高度") == "可不计入建筑高度"
+    assert clean_text("设计人员应") == "设计人员应"
+
+def test_fix_two_recognized_as_z():
+    assert clean_text("应能在Z50 0C下连续正常运行") == "应能在250℃下连续正常运行"
+

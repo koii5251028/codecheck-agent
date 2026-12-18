@@ -19,8 +19,7 @@ SYSTEM_PROMPT = """你是建筑防火规范审查助手，依据《建筑设计�
 MAX_STEPS = 6  # 最多循环 6 轮，防止模型陷入无限调用
 
 BRACKET_RE = re.compile(r"【([^】]*)】")      # 找出所有【...】里的内容
-CLAUSE_ID_RE = re.compile(r"(?:\d+|[A-Z])\.\d+\.\d+[A-Z]?")  # 也能识别 5.4.4B，以及附录编号 A.0.1
-
+CLAUSE_ID_RE = re.compile(r"(?:\d+|[A-Z])\.\d+\.\d+[A-Z]?|用词说明")
 
 def retrieved_ids(steps: list[dict]) -> set[str]:
     """从工具的调用结果里，收集这次实际检索到的所有条文编号。"""

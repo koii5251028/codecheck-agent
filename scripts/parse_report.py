@@ -1,9 +1,9 @@
 """运行切分程序，并输出统计数据，用来检查切得对不对。"""
 from collections import Counter
 
-from codecheck_agent.ingest import key, parse_clauses
+from codecheck_agent.ingest import key, parse_appendix, parse_clauses
 
-clauses = parse_clauses("data/raw/gb50016.pdf")
+clauses = parse_clauses("data/raw/gb50016.pdf") + parse_appendix("data/raw/gb50016.pdf")
 print("共切出条文:", len(clauses))
 print("每章条数:", sorted(Counter(c.chapter for c in clauses).items()))
 

@@ -19,8 +19,7 @@ SYSTEM_PROMPT = """你是建筑防火规范审查助手，依据《建筑设计�
 MAX_STEPS = 6  # 最多循环 6 轮，防止模型陷入无限调用
 
 BRACKET_RE = re.compile(r"【([^】]*)】")      # 找出所有【...】里的内容
-CLAUSE_ID_RE = re.compile(r"(?:\d+|[A-Z])\.\d+\.\d+[A-Z]?")  # 也能识别 5.4.4B，以及附录编号 A.0.1
-
+CLAUSE_ID_RE = re.compile(r"(?:\d+|[A-Z])\.\d+\.\d+[A-Z]?|用词说明")
 
 def retrieved_ids(steps: list[dict]) -> set[str]:
     """从工具的调用结果里，收集这次实际检索到的所有条文编号。"""
@@ -50,7 +49,8 @@ def check_citations(answer: str, steps: list[dict]) -> str | None:
 def run_agent(question: str) -> dict:
     """对外的入口：运行 Agent，统计用量和耗时，并保存调用记录。"""
     start = time.perf_counter()
-    stats = {"llm_calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "cache_hit_tokens": 0}
+    stats = {"llm_calls": 0, "prompt_tokens": 0, "completion_tokens": 0,
+            "cache_hit_tokens": 0, "reasoning_tokens": 0}
     result = _loop(question, stats)
     result.update(stats)  # 把统计数据合并进结果
     result["latency_ms"] = int((time.perf_counter() - start) * 1000)
@@ -81,7 +81,9 @@ def _loop(question: str, stats: dict) -> dict:
         stats["completion_tokens"] += resp.usage.completion_tokens
         stats["cache_hit_tokens"] += getattr(resp.usage, "prompt_cache_hit_tokens", 0) or 0
         msg = resp.choices[0].message
-
+        details = getattr(resp.usage, "completion_tokens_details", None)
+        stats["reasoning_tokens"] += getattr(details, "reasoning_tokens", 0) or 0  # 思考用掉的 token
+        
         if not msg.tool_calls:  # 模型准备回答了，先过护栏
             problem = check_citations(msg.content or "", steps)
             if problem is None:

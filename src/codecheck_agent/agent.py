@@ -3,7 +3,7 @@ import json
 import re
 import time
 
-from codecheck_agent.llm import LLM_MODEL, get_client
+from codecheck_agent.llm import LLM_MODEL, LLM_THINKING, get_client
 from codecheck_agent.tools import TOOL_SCHEMAS, run_tool
 from codecheck_agent.tracing import save_trace
 
@@ -73,7 +73,7 @@ def _loop(question: str, stats: dict) -> dict:
             model=LLM_MODEL,
             messages=messages,
             tools=TOOL_SCHEMAS,
-            extra_body={"thinking": {"type": "disabled"}},
+            extra_body={"thinking": {"type": "enabled" if LLM_THINKING else "disabled"}},
         )
         # 累加用量
         stats["llm_calls"] += 1
@@ -93,11 +93,17 @@ def _loop(question: str, stats: dict) -> dict:
             messages.append({"role": "user", "content": problem + "请先检索确认，或删除这些引用后重新回答。"})
             continue
 
-        messages.append({
+        assistant_msg = {
             "role": "assistant",
             "content": msg.content or "",
             "tool_calls": [tc.model_dump() for tc in msg.tool_calls],
-        })
+        }
+        # 思考模式下，模型的思考过程在 reasoning_content 里；调用工具的过程中，要把它原样传回去
+        reasoning = getattr(msg, "reasoning_content", None)
+        if reasoning:
+            assistant_msg["reasoning_content"] = reasoning
+        messages.append(assistant_msg)
+        
         for call in msg.tool_calls:
             t0 = time.perf_counter()
             result = run_tool(call.function.name, call.function.arguments)

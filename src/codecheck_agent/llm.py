@@ -7,7 +7,7 @@ from openai import OpenAI
 load_dotenv()
 
 LLM_MODEL = os.getenv("LLM_MODEL", "deepseek-flash")
-
+LLM_THINKING = os.getenv("LLM_THINKING", "on") == "on"  # 思考模式开关，默认打开（实验结论，见 EXPERIMENTS.md）
 _client: OpenAI | None = None
 
 

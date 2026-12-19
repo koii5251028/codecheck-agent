@@ -32,6 +32,14 @@ def handle(message_id: str, task_id: int) -> None:
     attempts = task["attempts"] + 1
     update_task(task_id, status="running", attempts=attempts)
     print(f"[{CONSUMER}] 开始执行任务 {task_id}（第 {attempts} 次）")
+
+    # ↓↓↓ 新加：故障注入，演练用。默认 0，不影响正常运行
+    delay = float(os.getenv("FAULT_SLEEP", "0"))
+    if delay:
+        print(f"[{CONSUMER}] 故障注入：睡 {delay} 秒，现在可以按 Ctrl+C 杀掉我")
+        time.sleep(delay)
+    # ↑↑↑ 新加结束
+
     try:
         result = HANDLERS[task["kind"]](task["payload"])
     except Exception as e:

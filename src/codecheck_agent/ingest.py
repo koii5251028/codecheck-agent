@@ -149,6 +149,85 @@ def parse_appendix(pdf_path: str) -> list[Clause]:
     return clauses
 
 
+NOTES_START, NOTES_END = 189, 469               # 条文说明所在的 PDF 页码范围
+NOTES_STOP_RE = re.compile(r"^\s*附\s*[录表]")   # 第 12 章之后的附录、附表：说明到此结束
+# 合用一段说明的编号，例如「8.1.4、8.1.5」里的「、8.1.5」，「5.5.13～5.5.15」里的「～5.5.15」
+GROUP_RE = re.compile(r"^\s*([、，,~～])\s*(\d+)\s*\.\s*([0-9Oo]{1,2})\s*\.\s*(\d{1,2}[A-Z]?)")
+
+
+def previous_ended(current: Clause | None, cid: str) -> bool:
+    """上一条说明是否已经结束：最后一行以「。」结尾，或者最后两行里有新条文所在节的标题。"""
+    if current is None:
+        return True
+    if current.lines and current.lines[-1].endswith("。"):
+        return True
+    ch, sec = key(cid)[:2]
+    return any(re.match(rf"^{ch}\.{sec}(?![\d.])", squash(l)) for l in current.lines[-2:])
+
+
+def group_ids(note: Clause) -> list[str]:
+    """一段说明对应多条时，返回全部编号。
+    「8.1.4、8.1.5 ……」-> ['8.1.4', '8.1.5']；「5.5.13～5.5.15 ……」-> 13、14、15 三条。"""
+    ids = [note.clause_id]
+    text = note.text
+    while m := GROUP_RE.match(text):
+        sep = m.group(1)
+        cid = normalize_number(m.group(2), m.group(3), m.group(4))
+        if sep in "~～":                       # 范围：把中间的编号补全
+            ch, sec, start, _ = key(ids[-1])
+            end = key(cid)[2]
+            ids.extend(f"{ch}.{sec}.{n}" for n in range(start + 1, end + 1))
+        else:                                  # 顿号、逗号：直接加上
+            ids.append(cid)
+        text = text[m.end():]
+    return ids
+
+def parse_notes(pdf_path: str, skipped: list | None = None) -> list[Clause]:
+    """解析条文说明，切成一条条，编号和正文一一对应。
+
+    新条文开头的判断（编号要比上一条大，并且不是「x.x.x 条」这种引用）：
+    - 编号单独占一行；或者
+    - 编号后面跟着文字，但上一行以「。」结尾（上一条说明已经说完了）。
+    这样能排除说明里被换行切到行首的引用，例如「按本规范第\\n4. 3. 3 的规定执行」。
+    skipped：传入一个列表时，把没被当成新条文的可疑行记下来，方便人工检查。
+    """
+    doc = pymupdf.open(pdf_path)
+    notes: list[Clause] = []
+    current: Clause | None = None
+
+    for pno in range(NOTES_START, NOTES_END + 1):
+        for line in doc[pno - 1].get_text().splitlines():
+            if FOOTER_RE.match(line):
+                continue
+            if current is not None and current.chapter == 12 and NOTES_STOP_RE.match(line):
+                return notes
+
+            m = CLAUSE_RE.match(line)
+            if m:
+                cid = normalize_number(m.group(1), m.group(2), m.group(3))
+                rest = m.group(4).strip()
+                bigger = current is None or key(cid) > key(current.clause_id)
+                ended = previous_ended(current, cid)
+                if bigger and not rest.startswith("条") and (not rest or ended):
+                    if current is not None and key(cid)[:2] != key(current.clause_id)[:2]:
+                        strip_trailing_headings(current, cid)
+                    current = Clause(cid, key(cid)[0], pno - PAGE_OFFSET, [rest] if rest else [])
+                    notes.append(current)
+                    continue
+                if bigger and rest and skipped is not None and not rest.startswith("条"):
+                    skipped.append((pno, line.strip()))
+
+            if current is not None and line.strip():
+                current.lines.append(line.strip())
+
+    return notes
+
+
+def is_mandatory(note_text: str) -> bool:
+    """条文说明开头写着「本条为强制性条文」的，就是强制性条文。"""
+    return "强制性条文" in note_text[:30]
+
+
 # 正文变了，旧向量就作废（设为 NULL），这样向量脚本会重新为它生成
 UPSERT_SQL = """
 INSERT INTO clauses (clause_id, chapter, page, text)
@@ -167,3 +246,37 @@ def save_clauses(conn, clauses: list[Clause]) -> None:
     with conn.cursor() as cur:
         cur.executemany(UPSERT_SQL, [(c.clause_id, c.chapter, c.page, c.text) for c in clauses])
     conn.commit()
+
+
+NOTE_UPSERT_SQL = """
+INSERT INTO clause_notes (clause_id, page, text, is_mandatory)
+VALUES (%s, %s, %s, %s)
+ON CONFLICT (clause_id) DO UPDATE
+SET page = EXCLUDED.page,
+    text = EXCLUDED.text,
+    is_mandatory = EXCLUDED.is_mandatory
+"""
+
+
+def note_body(note: Clause) -> str:
+    """去掉开头合用编号的部分，例如「、8.1.5 本条规定……」-> 「本条规定……」。"""
+    text = note.text
+    while m := GROUP_RE.match(text):
+        text = text[m.end():]
+    return text.strip()
+
+
+def save_notes(conn, notes: list[Clause]) -> int:
+    """把条文说明写进数据库。合用一段说明的几条，每条各存一份。返回写入的条数。"""
+    rows = []
+    for n in notes:
+        ids = group_ids(n)
+        body = note_body(n)
+        if len(ids) > 1:
+            body = f"（本段说明适用于第 {'、'.join(ids)} 条）{body}"
+        for cid in ids:
+            rows.append((cid, n.page, body, is_mandatory(body)))
+    with conn.cursor() as cur:
+        cur.executemany(NOTE_UPSERT_SQL, rows)
+    conn.commit()
+    return len(rows)

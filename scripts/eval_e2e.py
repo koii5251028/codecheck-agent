@@ -79,6 +79,14 @@ def collect_evidence(steps: list[dict]) -> str:
         for item in items:
             if isinstance(item, dict) and "clause_id" in item:
                 text = item.get("text") or json.dumps(item, ensure_ascii=False)  # 计算工具没有 text，就用整个结果
+                if item.get("强制性条文"):
+                    text = "（本条为强制性条文）" + text
+                note = item.get("条文说明")
+                if note:  # get_clause 带回的条文说明也算证据
+                    text += f"\n【{item['clause_id']} 条文说明】{note['内容']}"
+                    ref = note.get("参见说明")
+                    if ref:
+                        text += f"\n【{ref['编号']} 条文说明】{ref['内容']}"
                 if len(text) > len(texts.get(item["clause_id"], "")):
                     texts[item["clause_id"]] = text
     return "\n\n".join(f"【{cid}】{t}" for cid, t in texts.items()) or "（没有检索到任何内容）"

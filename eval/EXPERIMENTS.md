@@ -34,6 +34,8 @@
 | prompt-grounding（思考关） | 约 550 | 4.4s |
 | thinking-on | 约 1190 | 6.2s |
 | appendix（思考开） | 约 1145 | 5.1s |
+| notes（思考开） | 约 1320 | 5.9s |
+| notes-v2（思考开） | 约 1400 | 6.5s |
 
 ## 各次实验的结论
 

@@ -1,21 +1,67 @@
+# 公共配置：api 和 worker 共用同一个镜像、同样的环境变量和挂载
+# &app 给这段配置起名叫 app；下面用 <<: *app 引用它，免得写两遍
+x-app: &app
+  build: .
+  image: codecheck-agent
+  env_file: .env                     # 运行时把 .env（API 密钥）传进容器，不打进镜像
+  environment:
+    PYTHONUNBUFFERED: "1"            # ← 新加：print 立即输出，不缓冲
+    DATABASE_URL: postgresql://codecheck:codecheck@postgres:5432/codecheck
+    REDIS_URL: redis://redis:6379/0
+    FASTEMBED_CACHE: /app/.cache/fastembed
+  volumes:
+    - ./data:/app/data               # PDF 和上传文件：容器和本机共用一个文件夹
+    - ./.cache:/app/.cache           # embedding 模型：用本机已经下载好的，不重复下载
+  depends_on:
+    postgres:
+      condition: service_healthy     # 等数据库真正能连上了再启动
+    redis:
+      condition: service_healthy
+  restart: unless-stopped            # 程序崩溃时自动重启
+
 services:
-  postgres:                              # 第一道菜：数据库
-    image: pgvector/pgvector:pg17        # 带 pgvector 插件的 PostgreSQL 17
+  postgres:
+    image: pgvector/pgvector:pg17
     container_name: codecheck-postgres
-    environment:                         # 数据库的用户名、密码、库名
+    environment:
       POSTGRES_USER: codecheck
-      POSTGRES_PASSWORD: codecheck       # 只在本地开发用，正式上线绝不能这样写
+      POSTGRES_PASSWORD: codecheck   # 只在本地开发用，正式上线绝不能这样写
       POSTGRES_DB: codecheck
     ports:
       - "5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data  # 数据存到外面的 pgdata 卷里
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:                     # 健康检查：每 5 秒问一次「能连了吗」
+      test: ["CMD-SHELL", "pg_isready -U codecheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
-  redis:                                 # 第二道菜：Redis
+  redis:
     image: redis:7
     container_name: codecheck-redis
+    command: ["redis-server", "--appendonly", "yes"]   # 开启持久化：每次写入都记到硬盘
     ports:
       - "6379:6379"
+    volumes:
+      - redisdata:/data              # Redis 的数据也存到卷里，重建容器不丢
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    <<: *app
+    container_name: codecheck-api
+    ports:
+      - "8000:8000"
+
+  worker:
+    <<: *app
+    container_name: codecheck-worker
+    command: ["python", "-m", "codecheck_agent.worker"]   # 覆盖 Dockerfile 里的默认命令
 
 volumes:
   pgdata:
+  redisdata:

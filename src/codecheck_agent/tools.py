@@ -4,6 +4,7 @@ import json
 from codecheck_agent.db import get_conn
 from codecheck_agent.search import KeywordIndex, hybrid_search
 import math
+import re
 
 _index: KeywordIndex | None = None
 
@@ -34,10 +35,46 @@ def search_clauses(query: str, k: int = 5) -> list[dict]:
     return results
 
 
+SEE_ALSO_RE = re.compile(r"见(?:本规范)?第\s*(\d+\.\d+\.\d+[A-Z]?)\s*条")  # 「见第3.7.1 条」「参见本规范第5.5.23条」
+NOTE_MAX_CHARS = 1500  # 说明太长时截断，节省 token
+NOTE_WARNING = "条文说明不是规范正文，只用于理解条文的意图和背景，不能当作规范要求；引用时写成【编号 条文说明】。"
+
+
+def _fetch_note(clause_id: str) -> dict | None:
+    """取某一条的条文说明，没有就返回 None。"""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT text, is_mandatory FROM clause_notes WHERE clause_id = %s", (clause_id,)
+        ).fetchone()
+    if row is None:
+        return None
+    text, is_mandatory = row
+    if len(text) > NOTE_MAX_CHARS:
+        text = text[:NOTE_MAX_CHARS] + "……（说明较长，已截断）"
+    return {"text": text, "is_mandatory": is_mandatory}
+
+
 def get_clause(clause_id: str) -> dict:
-    """按编号取条文全文。"""
+    """按编号取条文全文；有条文说明的，一并附上。"""
     found = _fetch([clause_id])
-    return found[0] if found else {"error": f"未找到条文 {clause_id}"}
+    if not found:
+        return {"error": f"未找到条文 {clause_id}"}
+    result = found[0]
+
+    note = _fetch_note(clause_id)
+    if note is None:
+        return result
+    if note["is_mandatory"]:
+        result["强制性条文"] = True
+
+    explanation = {"注意": NOTE_WARNING, "内容": note["text"]}
+    m = SEE_ALSO_RE.search(note["text"])
+    if m and len(note["text"]) < 100:  # 只有一句「见第 x 条」的说明，把被参见的说明也带上
+        ref = _fetch_note(m.group(1))
+        if ref:
+            explanation["参见说明"] = {"编号": m.group(1), "内容": ref["text"]}
+    result["条文说明"] = explanation
+    return result
 
 def ceil2(x: float) -> float:
     """向上保留两位小数。先 round 一下，消除浮点误差（例如 7.800000000000001）。"""
@@ -119,7 +156,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "search_clauses",
-            "description": "在《建筑设计防火规范》GB 50016 中检索与问题相关的条文，返回条文编号、页码和摘要。回答任何规范问题之前都应先检索。",
+            "description": "按条文编号获取条文全文。如果该条有条文说明（解释规定的原因、背景和意图），或属于强制性条文，也会一并返回。当检索结果的摘要不完整（例如涉及表格或多款内容），或者问题问到「为什么这样规定」、条文的意图时使用。",
             "parameters": {
                 "type": "object",
                 "properties": {

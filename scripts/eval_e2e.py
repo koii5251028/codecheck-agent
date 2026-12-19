@@ -122,6 +122,7 @@ def evaluate_one(item: dict) -> dict:
         "citation_precision": len(cited & expected) / len(cited) if cited else None,
         "key_points_hit": sum(kp in answer for kp in item["key_points"]) / len(item["key_points"]),
         "guardrail": result["guardrail"],
+        "forced_final": result.get("forced_final", False),
         "llm_calls": result["llm_calls"],
         "prompt_tokens": result["prompt_tokens"],
         "completion_tokens": result["completion_tokens"],
@@ -170,6 +171,7 @@ def main() -> None:
     print(f"【忠实度】完全有据率 {sum(r['faithfulness'] == 2 for r in rows) / n:.0%}")
     print(f"检索召回             {mean([r['recall'] for r in ok]):.0%}")
     print(f"引用准确率           {mean([r['citation_precision'] for r in ok]):.0%}")
+    print(f"强制作答             {sum(bool(r.get('forced_final')) for r in ok)} 题")
     print(f"护栏通过率           {sum(r['guardrail'] == '通过' for r in ok) / max(len(ok), 1):.0%}")
     print(f"平均调用大模型       {mean([r['llm_calls'] for r in ok]):.1f} 次")
     print(f"平均输入 / 输出      {mean([r['prompt_tokens'] for r in ok]):.0f} / {mean([r['completion_tokens'] for r in ok]):.0f} tokens")

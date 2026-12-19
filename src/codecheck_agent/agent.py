@@ -5,6 +5,7 @@
 - stream_agent(question)：生成器，边运行边产出事件（流式接口使用）
 """
 import json
+import os
 import re
 import time
 from collections.abc import Iterator
@@ -23,7 +24,11 @@ SYSTEM_PROMPT = """你是建筑防火规范审查助手，依据《建筑设计�
 6. 涉及数值计算或面积判断时，必须调用 calc_egress_width 或 check_compartment_area，不要自己心算。
 7. 回答要简洁：先给结论，再给依据。"""
 
-MAX_STEPS = 6  # 最多循环 6 轮，防止模型陷入无限调用
+MAX_STEPS = int(os.getenv("AGENT_MAX_STEPS", "6"))  # 最多循环几轮；测试强制作答时可以临时调小
+FORCE_ANSWER_PROMPT = (
+    "检索次数已经用完。请不要再调用工具，根据上面已经检索到的内容直接作答；"
+    "检索结果中找不到依据的部分，写明「该内容未在检索到的条文中找到」。"
+)
 
 BRACKET_RE = re.compile(r"【([^】]*)】")                              # 找出所有【...】里的内容
 CLAUSE_ID_RE = re.compile(r"(?:\d+|[A-Z])\.\d+\.\d+[A-Z]?|用词说明")  # 正文、带字母、附录编号，以及「用词说明」
@@ -80,7 +85,11 @@ def stream_agent(question: str) -> Iterator[dict]:
 
 
 def _loop(question: str, stats: dict) -> Iterator[dict]:
-    """Agent 循环本身。运行过程中 yield 进度事件，结束时 yield 一个 done 事件。"""
+    """Agent 循环本身。运行过程中 yield 进度事件，结束时 yield 一个 done 事件。
+
+    最后一轮禁止调用工具、强制作答（优雅降级）：
+    步数用尽时，根据已经检索到的内容给出回答，而不是直接放弃。回答照样要过引用护栏。
+    """
     client = get_client()
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -89,12 +98,18 @@ def _loop(question: str, stats: dict) -> Iterator[dict]:
     steps = []
     retried = False  # 是否已经让模型重答过一次
 
-    for _ in range(MAX_STEPS):
+    for step in range(MAX_STEPS):
+        last = step == MAX_STEPS - 1  # 最后一轮
+        if last:
+            messages.append({"role": "user", "content": FORCE_ANSWER_PROMPT})
+            yield {"type": "forced_final"}  # 告诉前端：检索次数用完，正在根据已有内容作答
+
         yield {"type": "thinking", "llm_call": stats["llm_calls"] + 1}  # 即将调用大模型
         resp = client.chat.completions.create(
             model=LLM_MODEL,
             messages=messages,
             tools=TOOL_SCHEMAS,
+            tool_choice="none" if last else "auto",  # 最后一轮：工具定义还在，但不许调用
             extra_body={"thinking": {"type": "enabled" if LLM_THINKING else "disabled"}},
         )
         stats["llm_calls"] += 1
@@ -108,17 +123,21 @@ def _loop(question: str, stats: dict) -> Iterator[dict]:
         if not msg.tool_calls:  # 模型准备回答了，先过护栏
             problem = check_citations(msg.content or "", steps)
             if problem is None:
-                yield {"type": "done", "result": {"answer": msg.content, "steps": steps, "guardrail": "通过"}}
+                yield {"type": "done", "result": {"answer": msg.content, "steps": steps,
+                                                  "guardrail": "通过", "forced_final": last}}
                 return
-            if retried:
+            if retried or last:  # 已经重答过，或者已经没有轮次可以重答了
                 yield {"type": "done", "result": {"answer": f"无法给出可靠回答（{problem}）",
-                                                  "steps": steps, "guardrail": "拒答"}}
+                                                  "steps": steps, "guardrail": "拒答", "forced_final": last}}
                 return
             retried = True
             yield {"type": "guardrail_retry", "reason": problem}  # 护栏没通过，让模型重答
             messages.append({"role": "assistant", "content": msg.content})
             messages.append({"role": "user", "content": problem + "请先检索确认，或删除这些引用后重新回答。"})
             continue
+
+        if last:  # 已经禁止调用工具，模型却仍然要调用：放弃，走到下面的「超步数」
+            break
 
         assistant_msg = {
             "role": "assistant",
@@ -139,4 +158,5 @@ def _loop(question: str, stats: dict) -> Iterator[dict]:
             messages.append({"role": "tool", "tool_call_id": call.id, "content": output})
             yield {"type": "tool_result", "tool": call.function.name, "ms": ms}
 
-    yield {"type": "done", "result": {"answer": "超过最大步数，未能得出结论。", "steps": steps, "guardrail": "超步数"}}
+    yield {"type": "done", "result": {"answer": "超过最大步数，未能得出结论。", "steps": steps,
+                                      "guardrail": "超步数", "forced_final": True}}

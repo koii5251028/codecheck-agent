@@ -34,3 +34,12 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- 条文说明：解释正文「为什么这么规定」。一条正文最多对应一段说明
+CREATE TABLE IF NOT EXISTS clause_notes (
+    clause_id    TEXT PRIMARY KEY,                   -- 对应 clauses.clause_id
+    page         INT NOT NULL,                       -- 印刷页码
+    text         TEXT NOT NULL,
+    is_mandatory BOOLEAN NOT NULL DEFAULT FALSE,     -- 是否为强制性条文
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);

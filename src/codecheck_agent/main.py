@@ -4,17 +4,23 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 from codecheck_agent.agent import run_agent, stream_agent
 from codecheck_agent.db import get_conn
+from codecheck_agent.task_queue import create_task, ensure_group, get_task
 from contextlib import asynccontextmanager
 from codecheck_agent.embed import embed_query
 from codecheck_agent.tools import get_clause, get_index
 import json
 from fastapi.responses import StreamingResponse
+import shutil
+import uuid
+from pathlib import Path
+from fastapi import UploadFile
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """服务的生命周期：yield 之前的代码在启动时运行，之后的代码在关闭时运行。"""
     get_index()          # 预热：提前建好 BM25 索引
     embed_query("预热")  # 预热：提前加载向量模型
+    ensure_group()       # 确保 Redis 里的消费者组已经创建
     yield
 
 
@@ -101,3 +107,28 @@ def read_trace(trace_id: int):
     if row is None:
         raise HTTPException(status_code=404, detail=f"未找到调用记录 {trace_id}")
     return row
+
+
+UPLOAD_DIR = Path("data/uploads")
+
+
+@app.post("/ingest", status_code=202)
+def ingest(file: UploadFile):
+    """上传规范 PDF，创建后台入库任务。立刻返回任务编号，不等入库完成。"""
+    if not (file.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="只接受 PDF 文件")
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    path = UPLOAD_DIR / f"{uuid.uuid4().hex}.pdf"  # 用随机文件名，避免重名覆盖，也避免用户传入奇怪的路径
+    with open(path, "wb") as f:
+        shutil.copyfileobj(file.file, f)  # 分块写入，不会把整个文件一次读进内存
+    task_id = create_task("ingest", {"pdf_path": str(path)})
+    return {"task_id": task_id, "status": "pending"}
+
+
+@app.get("/tasks/{task_id}")
+def read_task(task_id: int):
+    """查询任务状态：pending（排队中）/ running（执行中）/ succeeded（成功）/ failed（失败）"""
+    task = get_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail=f"未找到任务 {task_id}")
+    return task

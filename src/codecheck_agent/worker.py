@@ -5,16 +5,19 @@
 import os
 import socket
 import time
+import psycopg
 import redis
 
 from codecheck_agent.pipeline import run_ingest
 from codecheck_agent.task_queue import (GROUP, MAX_ATTEMPTS, STREAM, ensure_group,
-                                        get_redis, get_task, update_task)
+                                        get_redis, get_task, update_task,requeue_stale)
 
 # 每个 Worker 在消费者组里要有唯一的名字：机器名 + 进程号
 CONSUMER = f"{socket.gethostname()}-{os.getpid()}"
 # 一条消息被领取后，超过这么久还没被确认，就认为领取它的 Worker 出了问题，其他 Worker 可以接手
 CLAIM_IDLE_MS = int(os.getenv("CLAIM_IDLE_MS", "60000"))
+RECONCILE_EVERY_SEC = int(os.getenv("RECONCILE_EVERY_SEC", "60"))  # 每隔多久巡检一次
+STALE_PENDING_SEC = int(os.getenv("STALE_PENDING_SEC", "300"))     # pending 多久没人动过，就算消息丢了
 
 # 任务类型 → 处理函数
 HANDLERS = {
@@ -63,15 +66,21 @@ def main() -> None:
     ensure_group()
     r = get_redis()
     print(f"Worker {CONSUMER} 已启动，等待任务……")
+    last_reconcile = 0.0  # 上次巡检的时间；初始为 0，启动后马上巡检一次
     while True:
         try:
+            # ⓪ 定期巡检：找回「写进了 PG、但没进 Redis」的任务
+            if time.monotonic() - last_reconcile >= RECONCILE_EVERY_SEC:
+                last_reconcile = time.monotonic()
+                for task_id in requeue_stale(STALE_PENDING_SEC):
+                    print(f"[{CONSUMER}] 巡检：任务 {task_id} 长时间 pending 且无人处理，已重新投递")
             # ① 接手「被领取了、但超时没确认」的消息（之前的 Worker 崩溃了，或者执行出错等待重试）
             claimed = r.xautoclaim(STREAM, GROUP, CONSUMER, min_idle_time=CLAIM_IDLE_MS,
                                    start_id="0-0", count=10)[1]
             # ② 读取新消息；没有新消息就最多阻塞等待 5 秒
             resp = r.xreadgroup(GROUP, CONSUMER, {STREAM: ">"}, count=1, block=5000)
-        except (redis.ConnectionError, redis.TimeoutError) as e:
-            print(f"[{CONSUMER}] Redis 连接出错，1 秒后重试：{e}")
+        except (redis.ConnectionError, redis.TimeoutError, psycopg.OperationalError) as e:
+            print(f"[{CONSUMER}] 连接出错，1 秒后重试：{e}")
             time.sleep(1)
             continue
         new = resp[0][1] if resp else []

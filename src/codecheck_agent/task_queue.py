@@ -61,3 +61,25 @@ def update_task(task_id: int, **fields) -> None:
     with get_conn() as conn:
         conn.execute(f"UPDATE tasks SET {sets}, updated_at = now() WHERE id = %s", (*values, task_id))
         conn.commit()
+
+
+def requeue_stale(max_age_sec: int) -> list[int]:
+    """补偿「双写窗口」：把 pending 且很久没人动过的任务，重新投递到 Redis。
+
+    创建任务时先写 PG、再写 Redis，两步之间如果进程崩溃或 Redis 不可用，
+    任务就会停在 pending，却没有对应的消息，永远不会被处理。
+    UPDATE ... RETURNING 是原子的：多个 Worker 同时巡检，同一个任务只会被其中一个领到。
+    """
+    with get_conn() as conn:
+        rows = conn.execute(
+            """UPDATE tasks SET updated_at = now()
+               WHERE status = 'pending' AND updated_at < now() - %s * interval '1 second'
+               RETURNING id""",
+            (max_age_sec,),
+        ).fetchall()
+        conn.commit()
+    ids = [row[0] for row in rows]
+    r = get_redis()
+    for task_id in ids:
+        r.xadd(STREAM, {"task_id": task_id}, maxlen=10000, approximate=True)
+    return ids

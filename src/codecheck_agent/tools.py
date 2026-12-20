@@ -154,6 +154,7 @@ COMPARTMENT_MAX_AREA = {
     ("单多层", "三级"): 1200,
     ("单多层", "四级"): 600,
     ("地下或半地下", "一级"): 500,
+    ("地下或半地下设备用房", "一级"): 1000,  # 表 5.3.1 备注：设备用房不应大于 1000m²
 }
 
 
@@ -172,6 +173,8 @@ def check_compartment_area(
         "最大允许建筑面积_m2": limit,
         "提示": "商店营业厅、展览厅等另有放宽规定（见 5.3.4）；局部设置自动灭火系统时，只能按局部面积增加",
     }
+    if building_type == "地下或半地下":
+        result["提示"] += "；地下设备用房（水、暖、电等保障用房）另有规定，基本限值 1000㎡，请选「地下或半地下设备用房」"
     if area is not None:
         result["拟设面积_m2"] = area
         result["是否满足"] = area <= limit
@@ -183,7 +186,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "search_clauses",
-            "description": "按条文编号获取条文全文。如果该条有条文说明（解释规定的原因、背景和意图），或属于强制性条文，也会一并返回。当检索结果的摘要不完整（例如涉及表格或多款内容），或者问题问到「为什么这样规定」、条文的意图时使用。",
+            "description": "按条文编号获取条文全文。如果该条有条文说明（解释规定的原因、背景和意图），或属于强制性条文，也会一并返回。当检索结果的摘要不完整（例如涉及表格或多款内容），或者问题问到「为什么这样规定」、条文的意图时使用。地下或半地下的设备用房（水、暖、电等保障用房），building_type 选「地下或半地下设备用房」。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -231,7 +234,7 @@ TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "building_type": {"type": "string", "enum": ["高层", "单多层", "地下或半地下"]},
+                    "building_type": {"type": "string", "enum": ["高层", "单多层", "地下或半地下", "地下或半地下设备用房"]},
                     "fire_rating": {"type": "string", "enum": ["一、二级", "三级", "四级", "一级"]},
                     "has_sprinkler": {"type": "boolean", "description": "是否全部设置了自动灭火系统"},
                     "area": {"type": "number", "description": "拟设的防火分区面积（㎡），可选"},

@@ -33,14 +33,23 @@ CORRECTNESS_PROMPT = """你是建筑防火规范评审专家。请对照标准�
 只输出 JSON，格式为：{{"score": 0 或 1 或 2, "reason": "一句话说明理由"}}"""
 
 # 裁判 2：忠实度。只看 Agent 实际检索到的原文，检查回答有没有依据
-FAITHFULNESS_PROMPT = """你是严格的事实核查员。下面是 Agent 检索到的规范原文（证据），以及 Agent 的回答。
+# 裁判 2：忠实度。只看 Agent 实际检索到的原文，检查回答有没有依据
+FAITHFULNESS_PROMPT = """你是严格的事实核查员。下面是用户的问题、Agent 检索到的规范原文（证据），以及 Agent 的回答。
 请逐一检查回答中的每一个规范性陈述（数值、限值、适用条件、结论），能否在证据中找到依据。
 重要：只看证据，不要使用你自己掌握的任何规范知识。即使某个陈述本身是正确的，只要证据里没有，就算没有依据。
+
+以下情况不算没有依据：
+- 复述问题中给出的已知条件（例如建筑类型、高度、层数、面积、耐火等级、是否设置自动灭火系统），这些条件视为事实；
+- 明确说明「未在检索到的条文中找到」的内容。
+但是，根据已知条件推出的规范性结论（适用哪条规定、限值是多少、是否满足），仍然必须在证据中有依据。
 
 评分标准：
 2 分：所有规范性陈述都能在证据中找到依据。
 1 分：主要结论有依据，但有个别次要陈述在证据中找不到。
 0 分：关键结论或关键数值在证据中找不到依据。
+
+【问题】
+{question}
 
 【证据】
 {evidence}
@@ -89,19 +98,27 @@ def collect_evidence(steps: list[dict]) -> str:
                     ref = note.get("参见说明")
                     if ref:
                         text += f"\n【{ref['编号']} 条文说明】{ref['内容']}"
-                if len(text) > len(texts.get(item["clause_id"], "")):
-                    texts[item["clause_id"]] = text
+                is_calc = "text" not in item  # 计算工具的结果没有 text 字段
+                key = f"{item['clause_id']} 计算工具结果" if is_calc else item["clause_id"]
+                if len(text) > len(texts.get(key, "")):
+                    texts[key] = text
     return "\n\n".join(f"【{cid}】{t}" for cid, t in texts.items()) or "（没有检索到任何内容）"
 
 
 def evaluate_one(item: dict) -> dict:
-    """评测一道题。出错时也返回一行记录，不让一道题的失败拖垮整次评测。"""
+    """评测一道题。单道题出错时返回一行错误记录，不拖垮整次评测；余额不足时直接停止。"""
     try:
-        result = run_agent(item["question"])
+        return _evaluate_one(item)
     except Exception as e:
+        if getattr(e, "status_code", None) == 402:  # 余额不足：后面的题一定都会失败，没必要继续
+            raise
         return {"id": item["id"], "type": item["type"], "note": item.get("note"),
                 "score": 0, "faithfulness": 0, "judge_reason": f"运行出错：{type(e).__name__}: {e}", "error": True}
 
+
+def _evaluate_one(item: dict) -> dict:
+    """评测一道题的具体步骤：运行 Agent，再请两个裁判打分。"""
+    result = run_agent(item["question"])
     answer = result["answer"] or ""
     expected = set(item["expected"])
     got = retrieved_ids(result["steps"])
@@ -110,7 +127,7 @@ def evaluate_one(item: dict) -> dict:
     correctness = ask_judge(CORRECTNESS_PROMPT.format(
         question=item["question"], standard=item["standard_answer"], answer=answer))
     faithfulness = ask_judge(FAITHFULNESS_PROMPT.format(
-        evidence=collect_evidence(result["steps"]), answer=answer))
+        question=item["question"], evidence=collect_evidence(result["steps"]), answer=answer))
 
     return {
         "id": item["id"],

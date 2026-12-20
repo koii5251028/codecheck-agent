@@ -43,3 +43,15 @@ CREATE TABLE IF NOT EXISTS clause_notes (
     is_mandatory BOOLEAN NOT NULL DEFAULT FALSE,     -- 是否为强制性条文
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+
+-- 视觉模型从原图转写的表格（Markdown）。一条条文可能有多张表，例如 5.5.21-1、5.5.21-2
+CREATE TABLE IF NOT EXISTS clause_tables (
+    table_id   TEXT PRIMARY KEY,              -- 表号，例如 5.3.1、5.5.21-1
+    clause_id  TEXT NOT NULL,                 -- 所属条文，例如 5.5.21
+    title      TEXT NOT NULL,
+    pages      INT[] NOT NULL,                -- PDF 页码，跨页的表格有多个
+    markdown   TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS clause_tables_clause_id ON clause_tables (clause_id);

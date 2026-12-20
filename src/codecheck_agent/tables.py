@@ -7,10 +7,9 @@ import base64
 import re
 from dataclasses import dataclass
 from pathlib import Path
-
 import pymupdf
-
 from codecheck_agent.llm import LLM_MODEL, get_client
+from concurrent.futures import ThreadPoolExecutor
 
 CACHE_DIR = Path("data/tables")
 NO_TABLE = "无表格"
@@ -119,3 +118,31 @@ def merge_tables(pages: list[tuple[int, str]]) -> list[Table]:
             else:
                 tables[tid] = Table(tid, title, [pno], lines)
     return list(tables.values())
+
+
+def transcribe_all(pdf_path: str, pages: list[int], workers: int = 6) -> list[Table]:
+    """并发转写多页，再合并跨页表格。已缓存的页直接读取。"""
+    with ThreadPoolExecutor(workers) as pool:
+        texts = list(pool.map(lambda p: transcribe_page(pdf_path, p), pages))
+    return merge_tables(list(zip(pages, texts)))
+
+
+TABLE_UPSERT_SQL = """
+INSERT INTO clause_tables (table_id, clause_id, title, pages, markdown)
+VALUES (%s, %s, %s, %s, %s)
+ON CONFLICT (table_id) DO UPDATE
+SET clause_id = EXCLUDED.clause_id,
+    title = EXCLUDED.title,
+    pages = EXCLUDED.pages,
+    markdown = EXCLUDED.markdown
+"""
+
+
+def save_tables(conn, tables: list[Table]) -> int:
+    """把表格写进数据库，表号已存在就更新。返回写入的张数。"""
+    with conn.cursor() as cur:
+        cur.executemany(TABLE_UPSERT_SQL, [
+            (t.table_id, t.clause_id, t.title, t.pages, t.markdown) for t in tables
+        ])
+    conn.commit()
+    return len(tables)

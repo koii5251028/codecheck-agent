@@ -9,7 +9,6 @@ import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-
 from codecheck_agent.agent import BRACKET_RE, CLAUSE_ID_RE, retrieved_ids, run_agent
 from codecheck_agent.llm import LLM_MODEL, get_client
 
@@ -81,6 +80,9 @@ def collect_evidence(steps: list[dict]) -> str:
                 text = item.get("text") or json.dumps(item, ensure_ascii=False)  # 计算工具没有 text，就用整个结果
                 if item.get("强制性条文"):
                     text = "（本条为强制性条文）" + text
+                tables = item.get("表格")
+                if tables:  # get_clause 带回的表格也算证据
+                    text += "\n" + "\n\n".join(tables["内容"])
                 note = item.get("条文说明")
                 if note:  # get_clause 带回的条文说明也算证据
                     text += f"\n【{item['clause_id']} 条文说明】{note['内容']}"

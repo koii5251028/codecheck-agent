@@ -1,6 +1,5 @@
 """Agent 可以使用的工具：函数本身 + 给模型看的说明书（JSON Schema）。"""
 import json
-
 from codecheck_agent.db import get_conn
 from codecheck_agent.search import KeywordIndex, hybrid_search
 import math
@@ -28,16 +27,39 @@ def _fetch(ids: list[str]) -> list[dict]:
 
 
 def search_clauses(query: str, k: int = 5) -> list[dict]:
-    """混合检索，返回最相关的 k 条摘要。"""
+    """混合检索，返回最相关的 k 条摘要。含表格的条文会加上提示。"""
     results = _fetch(hybrid_search(get_index(), query, k))
+    with_tables = _ids_with_tables([r["clause_id"] for r in results])
     for r in results:
         r["text"] = r["text"][:300]  # 只给摘要，节省 token；需要全文时模型会调用 get_clause
+        if r["clause_id"] in with_tables:
+            r["有表格"] = TABLE_HINT
     return results
 
 
 SEE_ALSO_RE = re.compile(r"见(?:本规范)?第\s*(\d+\.\d+\.\d+[A-Z]?)\s*条")  # 「见第3.7.1 条」「参见本规范第5.5.23条」
 NOTE_MAX_CHARS = 1500  # 说明太长时截断，节省 token
 NOTE_WARNING = "条文说明不是规范正文，只用于理解条文的意图和背景，不能当作规范要求；引用时写成【编号 条文说明】。"
+TABLE_NOTE = "以下表格由视觉模型从规范原图转写，比正文中 OCR 识别出的表格文字更可靠；两者不一致时，以这里为准。"
+TABLE_HINT = "该条含表格，摘要里的表格文字可能残缺，需要表中数值时请用 get_clause 查看"
+
+
+def _fetch_tables(clause_id: str) -> list[str]:
+    """取某一条的所有表格（Markdown），按表号排序。"""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT markdown FROM clause_tables WHERE clause_id = %s ORDER BY table_id", (clause_id,)
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+def _ids_with_tables(ids: list[str]) -> set[str]:
+    """这些条文里，哪些含有表格。"""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT clause_id FROM clause_tables WHERE clause_id = ANY(%s)", (ids,)
+        ).fetchall()
+    return {row[0] for row in rows}
 
 
 def _fetch_note(clause_id: str) -> dict | None:
@@ -55,11 +77,15 @@ def _fetch_note(clause_id: str) -> dict | None:
 
 
 def get_clause(clause_id: str) -> dict:
-    """按编号取条文全文；有条文说明的，一并附上。"""
+    """按编号取条文全文；有表格、有条文说明的，一并附上。"""
     found = _fetch([clause_id])
     if not found:
         return {"error": f"未找到条文 {clause_id}"}
     result = found[0]
+
+    tables = _fetch_tables(clause_id)
+    if tables:
+        result["表格"] = {"说明": TABLE_NOTE, "内容": tables}
 
     note = _fetch_note(clause_id)
     if note is None:
@@ -75,6 +101,7 @@ def get_clause(clause_id: str) -> dict:
             explanation["参见说明"] = {"编号": m.group(1), "内容": ref["text"]}
     result["条文说明"] = explanation
     return result
+
 
 def ceil2(x: float) -> float:
     """向上保留两位小数。先 round 一下，消除浮点误差（例如 7.800000000000001）。"""
@@ -127,6 +154,7 @@ COMPARTMENT_MAX_AREA = {
     ("单多层", "三级"): 1200,
     ("单多层", "四级"): 600,
     ("地下或半地下", "一级"): 500,
+    ("地下或半地下设备用房", "一级"): 1000,  # 表 5.3.1 备注：设备用房不应大于 1000m²
 }
 
 
@@ -145,6 +173,8 @@ def check_compartment_area(
         "最大允许建筑面积_m2": limit,
         "提示": "商店营业厅、展览厅等另有放宽规定（见 5.3.4）；局部设置自动灭火系统时，只能按局部面积增加",
     }
+    if building_type == "地下或半地下":
+        result["提示"] += "；地下设备用房（水、暖、电等保障用房）另有规定，基本限值 1000㎡，请选「地下或半地下设备用房」"
     if area is not None:
         result["拟设面积_m2"] = area
         result["是否满足"] = area <= limit
@@ -156,7 +186,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "search_clauses",
-            "description": "按条文编号获取条文全文。如果该条有条文说明（解释规定的原因、背景和意图），或属于强制性条文，也会一并返回。当检索结果的摘要不完整（例如涉及表格或多款内容），或者问题问到「为什么这样规定」、条文的意图时使用。",
+            "description": "按条文编号获取条文全文。如果该条有条文说明（解释规定的原因、背景和意图），或属于强制性条文，也会一并返回。当检索结果的摘要不完整（例如涉及表格或多款内容），或者问题问到「为什么这样规定」、条文的意图时使用。地下或半地下的设备用房（水、暖、电等保障用房），building_type 选「地下或半地下设备用房」。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -204,7 +234,7 @@ TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "building_type": {"type": "string", "enum": ["高层", "单多层", "地下或半地下"]},
+                    "building_type": {"type": "string", "enum": ["高层", "单多层", "地下或半地下", "地下或半地下设备用房"]},
                     "fire_rating": {"type": "string", "enum": ["一、二级", "三级", "四级", "一级"]},
                     "has_sprinkler": {"type": "boolean", "description": "是否全部设置了自动灭火系统"},
                     "area": {"type": "number", "description": "拟设的防火分区面积（㎡），可选"},

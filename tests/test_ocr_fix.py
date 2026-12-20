@@ -32,6 +32,12 @@ def test_fix_jiru_without_touching_designer():
     assert clean_text("可不计人建筑高度") == "可不计入建筑高度"
     assert clean_text("设计人员应") == "设计人员应"
 
+
 def test_fix_two_recognized_as_z():
     assert clean_text("应能在Z50 0C下连续正常运行") == "应能在250℃下连续正常运行"
+
+
+def test_stair_ge():
+    # 真实例子：5.5.12「封闭楼梯阁」
+    assert clean_text("应采用封闭楼梯阁。") == "应采用封闭楼梯间。"
 

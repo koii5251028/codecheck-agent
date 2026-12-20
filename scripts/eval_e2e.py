@@ -106,13 +106,19 @@ def collect_evidence(steps: list[dict]) -> str:
 
 
 def evaluate_one(item: dict) -> dict:
-    """评测一道题。出错时也返回一行记录，不让一道题的失败拖垮整次评测。"""
+    """评测一道题。单道题出错时返回一行错误记录，不拖垮整次评测；余额不足时直接停止。"""
     try:
-        result = run_agent(item["question"])
+        return _evaluate_one(item)
     except Exception as e:
+        if getattr(e, "status_code", None) == 402:  # 余额不足：后面的题一定都会失败，没必要继续
+            raise
         return {"id": item["id"], "type": item["type"], "note": item.get("note"),
                 "score": 0, "faithfulness": 0, "judge_reason": f"运行出错：{type(e).__name__}: {e}", "error": True}
 
+
+def _evaluate_one(item: dict) -> dict:
+    """评测一道题的具体步骤：运行 Agent，再请两个裁判打分。"""
+    result = run_agent(item["question"])
     answer = result["answer"] or ""
     expected = set(item["expected"])
     got = retrieved_ids(result["steps"])

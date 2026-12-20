@@ -42,41 +42,19 @@ Agent 会自主检索条文、查阅表格和条文说明、调用计算工具�
 ## 架构
 
 ```mermaid
-flowchart LR
-    subgraph 客户端
-        U["HTTP 客户端 / 前端"]
-        M["MCP 客户端"]
-    end
-
-    subgraph 服务
-        API["API<br/>FastAPI :8000"]
-        MCP["MCP server<br/>Streamable HTTP :8001"]
-        AG["Agent<br/>工具调用循环 + 引用护栏"]
-        T["工具<br/>混合检索 / 取条文 / 计算"]
-        W["Worker<br/>入库流水线"]
-    end
-
-    subgraph 存储
-        PG[("PostgreSQL + pgvector<br/>条文 / 向量 / 条文说明 / 表格<br/>任务 / 追踪")]
-        R[("Redis Streams<br/>任务队列")]
-    end
-
-    LLM["DeepSeek<br/>对话 + 视觉"]
-
-    U -->|"/ask /ask/stream"| API
-    M --> MCP
-    API --> AG
+flowchart TB
+    U["HTTP 客户端"] -->|"问答 /ask"| API["API · FastAPI :8000"]
+    M["MCP 客户端"] --> MCP["MCP server :8001"]
+    API --> AG["Agent<br/>工具调用循环 + 引用护栏"]
     MCP --> AG
-    MCP --> T
-    AG --> T
-    AG <--> LLM
-    T --> PG
-    U -->|"/ingest 上传 PDF"| API
-    API -->|"登记任务"| PG
-    API -->|"XADD 任务号"| R
-    R -->|"XREADGROUP"| W
-    W -->|"表格转写"| LLM
-    W -->|"写入"| PG
+    AG --> T["工具<br/>混合检索 · 取条文 · 计算"]
+    AG <-->|"对话"| LLM["DeepSeek"]
+    T --> PG[("PostgreSQL + pgvector")]
+    U -->|"上传 /ingest"| API
+    API -->|"任务号"| R[("Redis Streams")]
+    R --> W["Worker<br/>入库流水线"]
+    W --> PG
+    W -.->|"表格转写"| LLM
 ```
 
 **入库流水线**（Worker）：
@@ -220,7 +198,8 @@ uv run python -m codecheck_agent.mcp_server
   - **崩溃恢复**：执行成功后才 `XACK`；Worker 中途崩溃时，消息留在待确认列表（PEL），超时后由其他 Worker 通过 `XAUTOCLAIM` 认领重做
   - **重试与死信**：最多尝试 3 次，之后标记 `failed` 并确认消息
   - **单一事实来源**：消息中只放任务 ID，任务状态只存在 PostgreSQL
-  - **故障演练**：手动杀掉执行中的 Worker，任务由新 Worker 接手完成（attempts=2）；永久失败的任务重试 3 次后进入 failed
+  - **补偿双写窗口**：创建任务时先写 PostgreSQL、再写 Redis，两步之间若进程崩溃，任务会停在 pending 却没有消息。Worker 定期巡检，把长时间 pending 且无人处理的任务重新投递；用 `UPDATE ... RETURNING` 原子地领取，多个 Worker 同时巡检也不会重复投递  
+  - **故障演练**：手动杀掉执行中的 Worker，任务由新 Worker 接手完成（attempts=2）；永久失败的任务重试 3 次后进入 failed；只写 PostgreSQL、不写 Redis 的「孤儿任务」，约 30 秒内被巡检找回并完成
 - **流式输出**：SSE 推送进度事件而不是逐字推送回答，因为回答要先通过引用护栏才能发出
 - **冷启动优化**：启动时预热检索索引和向量模型，首次请求从 30.5s 降到 4.7s
 - **可观测性**：每次问答的工具调用、token 用量、耗时存入 traces 表（JSONB）
@@ -311,7 +290,7 @@ uv run pytest -q                                               # 单元测试
 - **评测集规模**：55 道题、表格金标准 30 个数值，结论有统计误差；每个版本跑 3 次以缓解随机性
 - **评委偏差**：评委与 Agent 使用同一家族的模型，可能存在自我偏好；已用「故意改错」测试验证评委的区分能力，但未与人工评分做系统对比
 - **引用准确率指标偏低**（约 72%）：模型常额外引用相关条文，这些条文不在标准答案的 expected 列表中；准确衡量需要人工标注所有可接受的引用
-- **消息丢失窗口**：Redis 若丢失尚未处理的消息，PostgreSQL 中的任务会停在 pending；可增加巡检任务重新投递，或采用发件箱模式（outbox pattern）
+- **最终一致，而非强一致**：双写窗口靠巡检补偿，孤儿任务最多要等一个巡检周期（默认 5 分钟）才会被处理；更严格的方案是发件箱模式（outbox pattern），在同一个数据库事务里写任务和待发消息
 - **单一知识库**：目前只支持一本规范，多知识库见上文设计
 
 ---
